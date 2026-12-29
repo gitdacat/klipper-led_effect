@@ -86,20 +86,18 @@ class ledFrameHandler:
                                     self.cmd_STOP_LED_EFFECTS,
                                     desc=self.cmd_STOP_LED_EFFECTS_help)
         self.shutdown = False
+        self._chain_tx = {}
 
     cmd_STOP_LED_EFFECTS_help = 'Stops all led_effects'
 
     def _transmit_chain(self, chain):
-
-        # Force update (dotstar workaround)
-        if hasattr(chain, "prev_data"):
-            chain.prev_data = None
-
         helper = getattr(chain, 'led_helper', None)
         if helper is None:
             raise RuntimeError("Klipper version not compatible: chain has no 'led_helper'.")
 
-        # Request a transmit
+        # Replace the list so a Dotstar prev_data snapshot stays comparable.
+        # led_effect used to clear prev_data and force a full refresh instead.
+        helper.led_state = list(helper.led_state)
         helper.need_transmit = True
 
         if hasattr(helper, '_check_transmit'):
@@ -109,6 +107,58 @@ class ledFrameHandler:
             helper.check_transmit(None)
         else:
             raise RuntimeError("Klipper version not compatible: led_helper missing '_check_transmit' and 'check_transmit'.")
+
+    def _chain_state(self, chain):
+        state = self._chain_tx.get(chain)
+        if state is not None:
+            return state
+        helper = chain.led_helper
+        state = {'busy': False, 'dirty': False, 'sent': None}
+        self._chain_tx[chain] = state
+        original = getattr(helper, 'update_func', None)
+        if original is None:
+            return state
+
+        def wrapped(led_state, print_time, chain=chain, state=state, original=original):
+            try:
+                original(led_state, print_time)
+                state['sent'] = list(led_state)
+            finally:
+                state['busy'] = False
+                if state['dirty'] and not self.shutdown:
+                    self.reactor.register_callback(
+                        lambda eventtime, chain=chain: self._request_transmit(chain))
+
+        helper.update_func = wrapped
+        return state
+
+    def _request_transmit(self, chain, eventtime=None, force=False):
+        if self.shutdown and not force:
+            return
+        state = self._chain_state(chain)
+        helper = chain.led_helper
+        current = list(helper.led_state)
+        if state['sent'] == current:
+            state['dirty'] = False
+            return
+        # Keep animating. If the previous chain update is still in flight,
+        # drop this frame and send the newest colors when that update finishes.
+        if not force and state['busy']:
+            state['dirty'] = True
+            return
+        state['dirty'] = False
+        state['busy'] = True
+        self._transmit_chain(chain)
+        # The completion callback clears busy. Without an update callback,
+        # treat the transmit as finished so later frames are not stuck.
+        if getattr(helper, 'update_func', None) is None:
+            state['busy'] = False
+            state['sent'] = list(helper.led_state)
+
+    def _flush_deferred(self, eventtime):
+        for chain, state in list(self._chain_tx.items()):
+            if state['dirty']:
+                self._request_transmit(chain, eventtime)
 
 
     def _handle_ready(self):
@@ -130,6 +180,9 @@ class ledFrameHandler:
                 for chain in self.ledChains:
                     chain.led_helper.set_color(None, (0.0, 0.0, 0.0, 0.0))
                     self._transmit_chain(chain)
+                    state = self._chain_tx.get(chain)
+                    if state is not None:
+                        state['dirty'] = False
                     
         pass
     
@@ -231,44 +284,55 @@ class ledFrameHandler:
         return tuple(colors)
 
     def _getFrames(self, eventtime):
-        chainsToUpdate = set()
+        updated_leds = set()
 
-        frames = [(effect, effect.getFrame(eventtime)) for effect in self.effects]
-
-        #first set all LEDs to 0, that should be updated
-        for effect, (frame, update) in frames:
+        for effect in self.effects:
+            frame, update = effect.getFrame(eventtime)
             if update:
-                for i in range(effect.ledCount):
-                    chain,index=effect.leds[i]
-                    chain.led_helper.led_state[index] = (0.0, 0.0, 0.0, 0.0)
-                    chainsToUpdate.add(chain)
+                updated_leds.update(effect.leds)
 
-        #then sum up all effects for that LEDs
-        for effect, (frame, update) in frames:
-            if update:
-                for i in range(effect.ledCount):
-                    chain,index=effect.leds[i]
-                    
-                    current_state=list(chain.led_helper.led_state[index])
-                    effect_state=self._getColorData(frame[i*COLORS:i*COLORS+COLORS], 
-                                                    effect.fadeValue)
+        if updated_leds and not self.shutdown:
+            chains = {}
+            for chain, index in updated_leds:
+                chains.setdefault(chain, set()).add(index)
 
-                    next_state=[min(1.0,a+b) for a,b in \
-                                 zip(current_state, effect_state)]
+            for chain, indexes in chains.items():
+                helper = chain.led_helper
+                new_state = list(helper.led_state)
+                for index in indexes:
+                    new_state[index] = (0.0, 0.0, 0.0, 0.0)
 
-                    chain.led_helper.led_state[index] = tuple(next_state)
-                    chainsToUpdate.add(chain)
+                # Reblend every active effect on the LEDs that changed. An
+                # effect that is not due this tick still has to keep its color.
+                for effect in self.effects:
+                    if not effect.enabled and effect.fadeValue <= 0.0:
+                        continue
+                    for i, (effect_chain, index) in enumerate(effect.leds):
+                        if effect_chain is not chain or index not in indexes:
+                            continue
+                        current_state = list(new_state[index])
+                        effect_state = self._getColorData(
+                            effect.frame[i*COLORS:i*COLORS+COLORS],
+                            effect.fadeValue)
+                        new_state[index] = tuple(
+                            min(1.0, a + b) for a, b in zip(current_state, effect_state))
 
-        for chain in chainsToUpdate:
-            if not self.shutdown: 
-                self._transmit_chain(chain)
+                if new_state != list(helper.led_state):
+                    helper.led_state = new_state
+                    self._request_transmit(chain, eventtime)
+
+        if not self.shutdown:
+            self._flush_deferred(eventtime)
+
         if self.effects:
-            next_eventtime=min(self.effects, key=lambda x: x.nextEventTime)\
-                            .nextEventTime
+            next_eventtime = min(effect.nextEventTime for effect in self.effects)
         else:
-            next_eventtime = eventtime
-        # run at least with 10Hz
-        next_eventtime=min(next_eventtime, eventtime + 0.1) 
+            next_eventtime = self.reactor.NEVER
+
+        # Keep waking while a newer frame is waiting for the previous
+        # LED transmit to complete.
+        if any(state['dirty'] for state in self._chain_tx.values()):
+            next_eventtime = min(next_eventtime, eventtime + 0.05)
         return next_eventtime
     
     def parse_chain(self, chain):
@@ -515,8 +579,9 @@ class ledEffect:
             else:
                 update = False
         else:
-            update = True
+            update = False
             if eventtime >= self.nextEventTime:
+                update = True
                 self.nextEventTime = eventtime + self.frameRate
 
                 self.frame = [0.0] * COLORS * self.ledCount
@@ -541,6 +606,10 @@ class ledEffect:
             self.enabled = state
             self.nextEventTime = self.handler.reactor.NOW
             self.handler._getFrames(self.handler.reactor.NOW)
+            frame_timer = getattr(self.handler, 'frameTimer', None)
+            if frame_timer is not None:
+                self.handler.reactor.update_timer(
+                    frame_timer, self.handler.reactor.NOW)
     
     def reset_frame(self):
         for layer in self.layers:

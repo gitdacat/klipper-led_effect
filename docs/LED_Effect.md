@@ -126,6 +126,13 @@ below): `STOP_LED_EFFECTS LEDS="neopixel:panel_ring (1-7)"`. Only one
 LED parameter can be specified at a time. To stop the effects for multiple LEDs
 we have to run the command multiple times.
 
+#### Motion priority
+Effects keep animating while the printer is moving. A missed LED frame is
+treated as less important than a missed motion timer. Only one LED transmit
+is kept in flight for each chain. If a newer frame arrives before the previous
+transmit finishes, the older frame is dropped and the newest colors are sent
+when that transmit completes.
+
 #### Fading in and out
 Effects can be faded in and out by specifying the `FADETIME` parameter:
 `SET_LED_EFFECT EFFECT=panel_idle FADETIME=1.0` fades the effect in during one

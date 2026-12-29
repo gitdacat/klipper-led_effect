@@ -99,6 +99,28 @@ Delete the repository (optional):
 
 Documentation can be found [here](docs/LED_Effect.md).
 
+## Tests
+
+Host-side checks:
+
+    python3 tests/test_chain_updates.py
+    python3 tests/test_motion_hold.py
+
+Integrated check against Klippy and an AVR MCU simulated by simulavr.
+Build Klipper for atmega644p with simulavr support, including neopixel,
+then run:
+
+    KLIPPER_SRC=/path/to/klipper \
+    KLIPPER_MCU_ELF=/path/to/klipper/out/klipper.elf \
+    SIMULAVR_PYTHONPATH=/path/to/simulavr/build/pysimulavr \
+    python3 tests/test_klipper_simulavr.py
+
+That run loads this module into Klippy, connects to the simulated MCU,
+and checks that a gradient changes both a neopixel chain and a Dotstar
+chain, then that `STOP_LED_EFFECTS` returns both chains to black.
+Printer hardware remains the check for real WS2812 wiring and for
+ShakeTune timing under load.
+
 ## Support
 If you want to support me, either contribute code or 
 
