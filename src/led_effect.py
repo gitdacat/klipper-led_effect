@@ -85,18 +85,10 @@ class ledFrameHandler:
         self.gcode.register_command('STOP_LED_EFFECTS',
                                     self.cmd_STOP_LED_EFFECTS,
                                     desc=self.cmd_STOP_LED_EFFECTS_help)
-        self.gcode.register_command('SET_LED_MOTION_HOLD',
-                                    self.cmd_SET_LED_MOTION_HOLD,
-                                    desc=self.cmd_SET_LED_MOTION_HOLD_help)
         self.shutdown = False
-        # Hold animated LED transmits while motion is queued. A missed LED
-        # frame is preferable to competing with step generation.
-        self.motion_hold = True
-        self.toolhead = None
         self._chain_tx = {}
 
     cmd_STOP_LED_EFFECTS_help = 'Stops all led_effects'
-    cmd_SET_LED_MOTION_HOLD_help = 'Hold LED updates while the toolhead is moving'
 
     def _transmit_chain(self, chain):
         helper = getattr(chain, 'led_helper', None)
@@ -140,19 +132,6 @@ class ledFrameHandler:
         helper.update_func = wrapped
         return state
 
-    def _motion_blocks_transmit(self, eventtime):
-        if not self.motion_hold:
-            return False
-        if any(self.homing.values()):
-            return True
-        toolhead = self.toolhead
-        if toolhead is None or not hasattr(toolhead, 'check_busy'):
-            return False
-        print_time, est_print_time, lookahead_empty = toolhead.check_busy(eventtime)
-        if not lookahead_empty:
-            return True
-        return print_time > est_print_time + 0.001
-
     def _request_transmit(self, chain, eventtime=None, force=False):
         if self.shutdown and not force:
             return
@@ -162,9 +141,9 @@ class ledFrameHandler:
         if state['sent'] == current:
             state['dirty'] = False
             return
-        if eventtime is None:
-            eventtime = self.reactor.monotonic()
-        if not force and (state['busy'] or self._motion_blocks_transmit(eventtime)):
+        # Keep animating. If the previous chain update is still in flight,
+        # drop this frame and send the newest colors when that update finishes.
+        if not force and state['busy']:
             state['dirty'] = True
             return
         state['dirty'] = False
@@ -185,7 +164,6 @@ class ledFrameHandler:
     def _handle_ready(self):
         self.shutdown = False
         self.reactor = self.printer.get_reactor()
-        self.toolhead = self.printer.lookup_object('toolhead', None)
         self.printer.register_event_handler('klippy:shutdown', 
                                             self._handle_shutdown)
         self.printProgress = 0
@@ -351,8 +329,8 @@ class ledFrameHandler:
         else:
             next_eventtime = self.reactor.NEVER
 
-        # Keep waking while a deferred frame is waiting for motion to finish
-        # or for the previous LED transmit to complete.
+        # Keep waking while a newer frame is waiting for the previous
+        # LED transmit to complete.
         if any(state['dirty'] for state in self._chain_tx.values()):
             next_eventtime = min(next_eventtime, eventtime + 0.05)
         return next_eventtime
@@ -409,13 +387,6 @@ class ledFrameHandler:
                 if effect.enabled:
                     effect.set_fade_time(gcmd.get_float('FADETIME', 0.0))
                 effect.set_enabled(False)
-
-    def cmd_SET_LED_MOTION_HOLD(self, gcmd):
-        self.motion_hold = bool(gcmd.get_int('ENABLE', 1))
-        if not self.motion_hold:
-            self._flush_deferred(self.reactor.monotonic())
-        gcmd.respond_info("LED motion hold %s" % (
-            "enabled" if self.motion_hold else "disabled"))
 
 def load_config(config):
     return ledFrameHandler(config)

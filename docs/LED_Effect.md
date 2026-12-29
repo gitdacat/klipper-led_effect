@@ -127,15 +127,11 @@ LED parameter can be specified at a time. To stop the effects for multiple LEDs
 we have to run the command multiple times.
 
 #### Motion priority
-LED updates are held while the toolhead has queued motion, and while homing
-is active. The effect keeps advancing internally, and the newest frame is
-sent when the move finishes. A skipped LED frame is treated as less important
-than a missed motion timer.
-
-This hold is on by default. Turn it off with `SET_LED_MOTION_HOLD ENABLE=0`
-and back on with `SET_LED_MOTION_HOLD ENABLE=1`. Only one LED transmit is
-kept in flight for each chain. If a newer frame arrives before the previous
-transmit finishes, the older frame is dropped.
+Effects keep animating while the printer is moving. A missed LED frame is
+treated as less important than a missed motion timer. Only one LED transmit
+is kept in flight for each chain. If a newer frame arrives before the previous
+transmit finishes, the older frame is dropped and the newest colors are sent
+when that transmit completes.
 
 #### Fading in and out
 Effects can be faded in and out by specifying the `FADETIME` parameter:

@@ -59,16 +59,6 @@ class FakeConfig:
         return self.printer
 
 
-class FakeToolhead:
-    def __init__(self, busy):
-        self.busy = busy
-
-    def check_busy(self, eventtime):
-        if self.busy:
-            return 2.0, 1.0, False
-        return 1.0, 1.0, True
-
-
 class FakeHelper:
     def __init__(self, colors):
         self.led_state = list(colors)
@@ -103,35 +93,28 @@ class FakeChain:
         self.prev_data = list(colors)
 
 
-def make_handler(busy=False):
+def make_handler():
     printer = FakePrinter()
     config = FakeConfig()
     config.printer = printer
     handler = ledFrameHandler(config)
     handler.reactor = printer.reactor
-    handler.toolhead = FakeToolhead(busy)
     return handler
 
 
 class MotionHoldTest(unittest.TestCase):
-    def test_defers_transmit_while_moving(self):
-        handler = make_handler(busy=True)
+    def test_animates_while_moving(self):
+        handler = make_handler()
         chain = FakeChain([(0.0, 0.0, 0.0, 0.0)])
         chain.led_helper.led_state = [(1.0, 0.0, 0.0, 0.0)]
 
         handler._request_transmit(chain, eventtime=1.0)
 
-        self.assertEqual(chain.led_helper.sent, [])
-        self.assertTrue(handler._chain_tx[chain]['dirty'])
-
-        handler.toolhead.busy = False
-        handler._flush_deferred(1.0)
-
         self.assertEqual(chain.led_helper.sent, [[(1.0, 0.0, 0.0, 0.0)]])
         self.assertFalse(handler._chain_tx[chain]['dirty'])
 
     def test_drops_stale_frame_while_transmit_is_busy(self):
-        handler = make_handler(busy=False)
+        handler = make_handler()
         chain = FakeChain([(0.0, 0.0, 0.0, 0.0)])
         chain.led_helper.hold_complete = True
 
@@ -151,7 +134,7 @@ class MotionHoldTest(unittest.TestCase):
         ])
 
     def test_skips_unchanged_frame(self):
-        handler = make_handler(busy=False)
+        handler = make_handler()
         chain = FakeChain([(0.2, 0.0, 0.0, 0.0)])
         handler._request_transmit(chain, eventtime=1.0)
         handler._request_transmit(chain, eventtime=1.0)
@@ -181,7 +164,7 @@ class MotionHoldTest(unittest.TestCase):
         self.assertEqual(effect.nextEventTime, 2.0)
 
     def test_dotstar_prev_data_is_left_alone(self):
-        handler = make_handler(busy=False)
+        handler = make_handler()
         chain = FakeChain([(0.0, 0.0, 0.0, 0.0)])
         previous = chain.prev_data
         chain.led_helper.led_state = [(0.0, 0.0, 1.0, 0.0)]
